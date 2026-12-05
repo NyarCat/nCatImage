@@ -2,18 +2,51 @@
 use gtk::{gdk, glib, graphene, prelude::*, subclass::prelude::*};
 use ncat_presentation::ReaderView;
 
-// GDK 4.12 added fractional surface scale. Keep GTK 4.10 compatibility by
-// checking for the property at runtime; scale-factor rounds up on Wayland.
-pub(crate) fn surface_scale(surface: &gdk::Surface) -> f64 {
-    fractional_scale(surface).unwrap_or_else(|| f64::from(surface.scale_factor().max(1)))
+// Sizes are logical pixels: 100% follows the desktop scale like other apps,
+// and GTK maps the full-resolution texture onto device pixels. GDK on X11 only
+// has integer scales, so fractional desktops (e.g. KDE X11 at 125%) express
+// the rest through Xft DPI, which GTK text and X11 browsers already follow.
+pub(crate) fn layout_scale(display: &gdk::Display) -> f64 {
+    if display.type_().name() != "GdkX11Display" {
+        return 1.0;
+    }
+    x11_text_scale(gtk::Settings::for_display(display).gtk_xft_dpi())
 }
 
-fn fractional_scale(surface: &gdk::Surface) -> Option<f64> {
-    surface.find_property("scale")?;
-    let scale = surface.property::<f64>("scale");
-    (scale.is_finite() && scale > 0.0).then_some(scale)
+/// `gtk-xft-dpi` is 1024 × DPI per logical pixel. Never shrink below 100%,
+/// and bound absurd values from misconfigured resources.
+fn x11_text_scale(xft_dpi: i32) -> f64 {
+    if xft_dpi <= 0 {
+        return 1.0;
+    }
+    (f64::from(xft_dpi) / 1024.0 / 96.0).clamp(1.0, 4.0)
 }
 
+/// Logical viewport in layout units; floor keeps fit inside the viewport.
+pub(crate) fn layout_viewport(viewport: (i32, i32), scale: f64) -> (i32, i32) {
+    let unit = |value: i32| (f64::from(value.max(1)) / scale).floor().max(1.0) as i32;
+    (unit(viewport.0), unit(viewport.1))
+}
+
+fn layout_size(view: ReaderView, viewport: (i32, i32), display: &gdk::Display) -> (i32, i32) {
+    let scale = layout_scale(display);
+    view.scaled_picture_size(layout_viewport(viewport, scale), scale)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x11_text_scale_follows_fractional_dpi_only_upwards() {
+        assert_eq!(x11_text_scale(120 * 1024), 1.25);
+        assert_eq!(x11_text_scale(96 * 1024), 1.0);
+        assert_eq!(x11_text_scale(72 * 1024), 1.0);
+        assert_eq!(x11_text_scale(-1), 1.0);
+        assert_eq!(x11_text_scale(10_000 * 1024), 4.0);
+        assert_eq!(layout_viewport((1000, 801), 1.25), (800, 640));
+    }
+}
 mod imp {
     use super::*;
     use std::cell::{Cell, RefCell};
@@ -43,7 +76,7 @@ mod imp {
             let size = if view.fit || self.texture.borrow().is_none() {
                 1
             } else {
-                let (width, height) = view.picture_size((1, 1), self.obj().device_scale());
+                let (width, height) = layout_size(view, (1, 1), &self.obj().display());
                 if orientation == gtk::Orientation::Horizontal {
                     width
                 } else {
@@ -61,7 +94,7 @@ mod imp {
             };
             let viewport = (obj.width(), obj.height());
             let view = self.view.get();
-            let (width, height) = view.picture_size(viewport, obj.device_scale());
+            let (width, height) = layout_size(view, viewport, &obj.display());
             let (x, y) = view.picture_origin((width, height), viewport, (0, 0));
             snapshot.append_texture(
                 texture,
@@ -77,30 +110,10 @@ glib::wrapper! {
 }
 
 impl Picture {
-    fn device_scale(&self) -> f64 {
-        self.native()
-            .and_then(|native| native.surface())
-            .as_ref()
-            .map_or(1.0, surface_scale)
-    }
-
-    pub fn watch_surface_scale(&self, surface: &gdk::Surface) {
-        if surface.find_property("scale").is_some() {
-            let weak = self.downgrade();
-            surface.connect_notify_local(Some("scale"), move |_, _| {
-                if let Some(picture) = weak.upgrade() {
-                    picture.queue_resize();
-                    picture.queue_draw();
-                }
-            });
-        }
-    }
-
     pub fn new() -> Self {
         let picture: Self = glib::Object::new();
         picture.set_focusable(true);
         picture.update_property(&[gtk::accessible::Property::Label("현재 만화 페이지")]);
-        picture.connect_scale_factor_notify(|picture| picture.queue_resize());
         picture
     }
 

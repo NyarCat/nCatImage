@@ -14,7 +14,7 @@ use ncat_presentation::playback::Playback;
 use ncat_presentation::{
     ReaderView, adjacent,
     reader_bars::{Bar, ReaderBars},
-    window_state::{self, WindowSize},
+    window_state::{self, WindowState},
 };
 mod glass;
 use std::cell::{Cell, RefCell};
@@ -63,6 +63,7 @@ struct Ui {
     previous: gtk::Button,
     next: gtk::Button,
     direction_button: gtk::ToggleButton,
+    fit_button: gtk::ToggleButton,
     backend: Backend,
     book: RefCell<Option<Arc<Book>>>,
     selected: Cell<usize>,
@@ -492,15 +493,9 @@ impl Ui {
         (self.scroll.width(), self.scroll.height())
     }
 
-    fn scale(&self) -> f64 {
-        self.window
-            .surface()
-            .as_ref()
-            .map_or(1.0, picture::surface_scale)
-    }
-
     fn grow_for_startup_image(&self, image: (i32, i32)) {
         if !self.startup_image.replace(false)
+            || self.reader_view.get().fit
             || self.window.is_maximized()
             || self.window.is_fullscreen()
         {
@@ -662,7 +657,10 @@ impl Ui {
         self.picture.set_texture(None);
         self.clear_metadata();
         self.selected.set(0);
-        self.reader_view.set(ReaderView::default());
+        let mut view = self.reader_view.get();
+        view.reset_page_transform();
+        view.original = ReaderView::default().original;
+        self.reader_view.set(view);
         self.reset_pan();
         self.layout_picture();
         self.animation_view.set(self.view());
@@ -738,9 +736,7 @@ impl Ui {
         let index = adjacent(self.selected.get(), len, forward).unwrap();
         if index != self.selected.get() {
             let mut state = self.reader_view.get();
-            state.zoom = 1.0;
-            state.fit = false;
-            state.quarter_turns = 0;
+            state.reset_page_transform();
             self.reader_view.set(state);
             self.reset_pan();
             self.layout_picture();
@@ -802,8 +798,17 @@ impl Ui {
         }
     }
 
+    fn layout_viewport(&self, viewport: (i32, i32)) -> (i32, i32) {
+        picture::layout_viewport(
+            viewport,
+            picture::layout_scale(&WidgetExt::display(&self.window)),
+        )
+    }
+
     fn layout_picture(&self) {
-        self.picture.set_view(self.reader_view.get());
+        let view = self.reader_view.get();
+        self.picture.set_view(view);
+        self.fit_button.set_active(view.fit);
         self.update_zoom_badge();
     }
 
@@ -820,7 +825,10 @@ impl Ui {
             } else {
                 self.viewport()
             };
-            let text = self.reader_view.get().zoom_readout(viewport, self.scale());
+            let text = self
+                .reader_view
+                .get()
+                .zoom_readout(self.layout_viewport(viewport));
             if self.zoom_label.text().as_str() != text {
                 self.zoom_label.set_text(&text);
             }
@@ -837,7 +845,7 @@ impl Ui {
             return;
         }
         let mut state = self.reader_view.get();
-        state.change_zoom(factor, self.viewport(), self.scale());
+        state.change_zoom(factor, self.layout_viewport(self.viewport()));
         self.reader_view.set(state);
         self.reset_pan();
         self.layout_picture();
@@ -1210,7 +1218,13 @@ impl Ui {
                 let mut state = self.reader_view.get();
                 state.original = (info.original_width, info.original_height);
                 self.reader_view.set(state);
-                self.grow_for_startup_image(state.picture_size(self.viewport(), self.scale()));
+                let scale = picture::layout_scale(&WidgetExt::display(&self.window));
+                self.grow_for_startup_image(
+                    state.scaled_picture_size(
+                        picture::layout_viewport(self.viewport(), scale),
+                        scale,
+                    ),
+                );
                 self.layout_picture();
                 if let Some(animation) = &info.animation {
                     let mut state = self.playback.get();
@@ -1439,7 +1453,7 @@ fn build(
     mode: SmokeMode,
     smoke_ok: Rc<Cell<bool>>,
     resolve_network: network::Resolver,
-    window_size: Rc<Cell<Option<WindowSize>>>,
+    saved_window: Rc<Cell<Option<WindowState>>>,
 ) {
     let smoke = mode != SmokeMode::None;
     let smoke_empty = mode == SmokeMode::Empty;
@@ -1454,15 +1468,16 @@ fn build(
             return;
         }
     };
-    let size = window_size.get().unwrap_or(WindowSize {
+    let restored = saved_window.get().unwrap_or(WindowState {
         width: 1000,
         height: 800,
+        fit: false,
     });
     let window = gtk::ApplicationWindow::builder()
         .application(app)
         .title(concat!("nCatImage · v", env!("CARGO_PKG_VERSION")))
-        .default_width(size.width)
-        .default_height(size.height)
+        .default_width(restored.width)
+        .default_height(restored.height)
         .build();
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let direction = gtk::ToggleButton::with_label("우→좌");
@@ -1492,7 +1507,12 @@ fn build(
     let page_go = icon_button("▾", "페이지 이동");
     page_go.set_focus_on_click(false);
     let smaller = icon_button("−", "축소");
-    let fit = icon_button("⊡", "맞춤");
+    let fit = gtk::ToggleButton::with_label("⊡");
+    fit.set_active(restored.fit);
+    fit.add_css_class("fit");
+    fit.set_focus_on_click(false);
+    fit.set_tooltip_text(Some("전체 맞춤 켜기/끄기 · 9"));
+    fit.update_property(&[gtk::accessible::Property::Label("맞춤")]);
     let larger = icon_button("+", "확대");
     let rotate = icon_button("↻", "회전");
     let bottom_pin = icon_button("◆", "고정 해제");
@@ -1598,6 +1618,7 @@ fn build(
          .reader-bar button, .reader-bar dropdown button, .metadata-overlay button { background: rgba(173,197,233,0.12); color: #edf3ff; border: 1px solid rgba(190,210,244,0.18); border-radius: 8px; box-shadow: none; }
          .reader-bar button:hover, .metadata-overlay button:hover { background: rgba(173,197,233,0.26); }
          .reader-bar button:active, .metadata-overlay button:active { background: rgba(173,197,233,0.36); }
+         .reader-bar button.fit:checked,
          .reader-bar button.info-active { background: rgba(115,175,248,0.35); border-color: rgba(173,208,255,0.65); }
          .reader-bar button:disabled { color: #9aa5bb; }
          .metadata-overlay viewport { background: transparent; }
@@ -1669,10 +1690,14 @@ fn build(
         previous,
         next,
         direction_button: direction,
+        fit_button: fit,
         backend,
         book: RefCell::new(None),
         selected: Cell::new(0),
-        reader_view: Cell::new(ReaderView::default()),
+        reader_view: Cell::new(ReaderView {
+            fit: restored.fit,
+            ..ReaderView::default()
+        }),
         closing: Cell::new(false),
         page_loading: Cell::new(false),
         deletion_pending: Cell::new(false),
@@ -1964,9 +1989,12 @@ fn build(
     }
     {
         let weak = Rc::downgrade(&ui);
-        fit.connect_clicked(move |_| {
-            if let Some(ui) = weak.upgrade() {
+        ui.fit_button.connect_toggled(move |button| {
+            if let Some(ui) = weak.upgrade()
+                && button.is_active() != ui.reader_view.get().fit
+            {
                 ui.change_zoom(0.0);
+                button.set_active(ui.reader_view.get().fit);
             }
         });
     }
@@ -2291,7 +2319,10 @@ fn build(
                     return glib::Propagation::Stop;
                 }
                 let (width, height) = ui.window.default_size();
-                window_size.set(WindowSize::new(width, height));
+                let fit = ui.reader_view.get().fit;
+                saved_window.set(Some(
+                    WindowState::new(width, height, fit).unwrap_or(WindowState { fit, ..restored }),
+                ));
                 ui.close();
                 let started = std::time::Instant::now();
                 // Bounded shutdown-only check, not a steady-state result polling loop.
@@ -2320,18 +2351,12 @@ fn build(
         }
     });
     gtk::prelude::WidgetExt::realize(&ui.window);
-    if let Some(surface) = ui.window.surface() {
-        ui.picture.watch_surface_scale(&surface);
+    {
         let weak = Rc::downgrade(&ui);
-        surface.connect_notify_local(
-            Some(if surface.find_property("scale").is_some() {
-                "scale"
-            } else {
-                "scale-factor"
-            }),
-            move |_, _| {
+        gtk::Settings::for_display(&WidgetExt::display(&ui.window)).connect_gtk_xft_dpi_notify(
+            move |_| {
                 if let Some(ui) = weak.upgrade() {
-                    ui.update_zoom_badge();
+                    ui.layout_picture();
                 }
             },
         );
@@ -2422,7 +2447,7 @@ pub fn run(resolve_network: network::Resolver) -> glib::ExitCode {
     // Read before entering the GUI loop, and persist after it exits.
     let state_path = (!smoke).then(window_state::state_path).flatten();
     let restored = state_path.as_deref().and_then(window_state::load);
-    let window_size = Rc::new(Cell::new(restored));
+    let saved_window = Rc::new(Cell::new(restored));
     let smoke_ok = Rc::new(Cell::new(false));
     let app = gtk::Application::builder()
         .application_id("io.github.ncatimage.Development")
@@ -2430,7 +2455,7 @@ pub fn run(resolve_network: network::Resolver) -> glib::ExitCode {
         .build();
     {
         let smoke_ok = smoke_ok.clone();
-        let window_size = window_size.clone();
+        let saved_window = saved_window.clone();
         app.connect_activate(move |app| {
             build(
                 app,
@@ -2452,15 +2477,15 @@ pub fn run(resolve_network: network::Resolver) -> glib::ExitCode {
                 },
                 smoke_ok.clone(),
                 resolve_network,
-                window_size.clone(),
+                saved_window.clone(),
             )
         });
     }
     let result = app.run_with_args::<&str>(&[]);
-    if let (Some(path), Some(size)) = (state_path, window_size.get())
-        && window_state::save(&path, size).is_err()
+    if let (Some(path), Some(state)) = (state_path, saved_window.get())
+        && window_state::save(&path, state).is_err()
     {
-        eprintln!("nCatImage: could not save window size");
+        eprintln!("nCatImage: could not save window state");
     }
     if smoke && !smoke_ok.get() {
         glib::ExitCode::FAILURE

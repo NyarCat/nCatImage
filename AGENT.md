@@ -1,6 +1,6 @@
 # nCatImage 개발 지침
 
-기준: v0.5.5 · 2026-11-19. OpenCode 코딩 에이전트를 통한 AI 기반 개발이며, 실제 실행한 검사와 미검증 범위를 구분해 보고한다. 사용자가 모든 개발 문서·테스트 코드 공개를 요청했으며, 개인정보·원본 입력·진단 로그·빌드 산출물은 소스 커밋에 넣지 않는다.
+기준: v0.6.4 · 2026-12-05. OpenCode 코딩 에이전트를 통한 AI 기반 개발이며, 실제 실행한 검사와 미검증 범위를 구분해 보고한다. 사용자가 모든 개발 문서·테스트 코드 공개를 요청했으며, 개인정보·원본 입력·진단 로그·빌드 산출물은 소스 커밋에 넣지 않는다. `tmpPics/`·`testimg/`는 로컬 개발 테스트 이미지 폴더이며 커밋하지 않는다.
 
 ## 목적과 범위
 
@@ -12,6 +12,7 @@
 - Windows 로컬 빌드는 WSL에 설치된 Rust와 Linux용 llvm-mingw로 교차 빌드한다. Cargo 중간 산출물은 WSL 파일시스템에 두고, 검증된 EXE는 저장소의 `target/windows-single/`에 둔다. native Windows 실행 검증과는 별개다.
 - v0.5.2는 사용자 승인으로 native Windows **미시험 UNTESTED 실험판**을 별도 release asset에 포함한다. 정식 Windows readiness는 false로 유지하며, 실험판 공개를 native 검증 통과로 계산하지 않는다.
 - 이 파일명은 `AGENT.md`다. `AGENTS.md`만 읽는 도구는 명시적으로 이 문서를 읽도록 설정한다.
+- 사용자 요청으로 Linux AppImage를 빌드할 때는 검증을 통과한 결과물로 프로젝트 루트의 `nCatImage.AppImage`를 덮어쓴다. 릴리스용 파일명과 배포 경로는 그대로 유지한다.
 
 ## 읽을 문서
 
@@ -24,6 +25,7 @@
 7. [보안·기록·배포](doc/06-security-data.md)
 8. [검증·로드맵](doc/07-validation-roadmap.md)
 9. [실제 구현·검증 기록](doc/08-implementation-status.md)
+10. 작업 영역에 해당할 때: [포팅 경계](doc/09-portability.md), [배포](doc/10-distribution.md), [Windows 단일 EXE·Wine](doc/11-windows-single-exe-wine.md), [메타데이터 레이어](doc/12-metadata-overlay.md), [서리 유리 UI](doc/13-frosted-reader-ui.md), [읽기 조작 배치](doc/14-reader-control-layout.md)
 
 ## 기술 원칙
 

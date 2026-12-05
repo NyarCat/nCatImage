@@ -223,21 +223,40 @@ def main():
         subprocess.run(["xdotool", "windowsize", win, "800", "360"], check=True)
         wait(lambda: client_size(win) == (800, 360), "manual smaller viewport")
         assert dimensions(showing("image")[0]) == (0, 0, 1163, 500)
-        key("Down")
-        wait(lambda: "1150×700" in command("xdotool", "getwindowname", win), "second native page")
-        assert client_size(win) == (800, 360), "later page must not grow the window"
-        assert dimensions(showing("image")[0]) == (0, 0, 1150, 700)
-        assert not copy_button(), "copy button must not retain previous page metadata"
+        fit_button = wait(lambda: next((node for role in ("push button", "toggle button")
+                                       for node in showing(role) if node.name in ("맞춤", "⊡")), None),
+                          "fit button")
+        x, y, w, h = dimensions(fit_button)
+        click(win, x + w // 2, y + h // 2)
+        wait(lambda: zoom_label("86%\n800 × 344 px"), "fit button scales the page")
         key("9")
-        wait(lambda: dimensions(showing("image")[0])[2:] == (800, 360), "explicit fit fills the viewport widget")
-        wait(lambda: zoom_label("51.4%\n591 × 360 px"), "fit zoom label")
+        wait(lambda: zoom_label("125%\n1163 × 500 px"), "turning fit off restores manual zoom")
+        key("9")
+        wait(lambda: zoom_label("86%\n800 × 344 px"), "fit enabled before navigation")
+        key("Down")
+        wait(lambda: "1150×700" in command("xdotool", "getwindowname", win), "second page")
+        assert client_size(win) == (800, 360), "later page must not grow the window"
+        wait(lambda: dimensions(showing("image")[0])[2:] == (800, 360), "fit fills the viewport widget")
+        wait(lambda: zoom_label("51.4%\n591 × 360 px"), "fit stays enabled on the next page")
+        assert not copy_button(), "copy button must not retain previous page metadata"
         key("F11")
         wait(lambda: "_NET_WM_STATE_FULLSCREEN" in command("xprop", "-id", win, "_NET_WM_STATE"),
              "enter fullscreen before saving normal size")
         key("Escape")
         wait(lambda: app.poll() is not None, "exit and save normal size")
         assert app.returncode == 0
-        assert json.loads(state_file.read_text()) == {"width": 800, "height": 360}
+        assert json.loads(state_file.read_text()) == {"width": 800, "height": 360, "fit": True}
+        app, directory = launch("fit-restored", size_fixtures / "page2.png", state_home)
+        win = window()
+        activate(win)
+        wait(lambda: zoom_label("51.4%\n591 × 360 px"), "fit preference restored at startup")
+        assert client_size(win) == (800, 360), "restored fit must not grow the window"
+        key("9")
+        wait(lambda: zoom_label("100%\n1150 × 700 px"), "disabling restored fit uses the default manual zoom")
+        key("Escape")
+        wait(lambda: app.poll() is not None, "exit and save fit off")
+        assert app.returncode == 0
+        assert json.loads(state_file.read_text()) == {"width": 800, "height": 360, "fit": False}
         app, directory = launch("window-size-restored", inputs["last"], state_home)
         win = window()
         activate(win)
@@ -247,7 +266,7 @@ def main():
         key("Escape")
         wait(lambda: app.poll() is not None, "restored viewer exits")
         assert app.returncode == 0
-        print("PASS zoom badge, metadata copy, startup growth, clipping and normal-size restoration")
+        print("PASS zoom badge, fit navigation and persistence, metadata copy, startup growth and clipping")
 
         app, directory = launch("ui", inputs["book"])
         win = window()

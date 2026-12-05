@@ -6,7 +6,7 @@ use ncat_presentation::{
     input::{self, Command, Key, Modifiers},
     playback::{Playback, SPEEDS},
     reader_bars::{Bar, ReaderBars},
-    window_state::{self, WindowSize},
+    window_state::{self, WindowState},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -230,7 +230,7 @@ struct App {
     metadata_bounds: Cell<Option<(i32, i32, i32, i32)>>,
     hwnd: HWND,
     startup_image: bool,
-    normal_size: Option<WindowSize>,
+    normal_size: Option<WindowState>,
     controls: Vec<(u16, HWND, i32, i32)>,
     paint_buffer: Option<PaintBuffer>,
     bar_tint: Option<PaintBuffer>,
@@ -488,10 +488,13 @@ impl App {
             if GetWindowPlacement(self.hwnd, &mut placement) != 0 {
                 let rect = placement.rcNormalPosition;
                 let dpi = window_dpi(self.hwnd);
-                self.normal_size = WindowSize::new(
+                if let Some(state) = WindowState::new(
                     dpi_units(rect.right - rect.left, dpi, BASE_DPI),
                     dpi_units(rect.bottom - rect.top, dpi, BASE_DPI),
-                );
+                    self.reader.fit,
+                ) {
+                    self.normal_size = Some(state);
+                }
             }
         }
     }
@@ -500,6 +503,7 @@ impl App {
         // SAFETY: hwnd and temporary rectangles belong to the viewer's UI thread.
         unsafe {
             if !std::mem::take(&mut self.startup_image)
+                || self.reader.fit
                 || self.fullscreen.is_some()
                 || IsZoomed(self.hwnd) != 0
                 || IsIconic(self.hwnd) != 0
@@ -1119,7 +1123,20 @@ impl App {
             for id in [PAGE, PAGE_GO] {
                 EnableWindow(self.control(id), i32::from(len > 0));
             }
+            self.sync_fit();
             self.update_title();
+        }
+    }
+
+    unsafe fn sync_fit(&self) {
+        unsafe {
+            let caption = if self.reader.fit {
+                "맞춤 해제"
+            } else {
+                "맞춤"
+            };
+            self.text(FIT, caption);
+            InvalidateRect(self.control(FIT), ptr::null(), 0);
         }
     }
 
@@ -1176,7 +1193,8 @@ impl App {
             self.metadata.clear();
             self.sync_metadata();
             self.selected = 0;
-            self.reader = ReaderView::default();
+            self.reader.reset_page_transform();
+            self.reader.original = ReaderView::default().original;
             self.pan = (0, 0);
             self.animation_view = self.view();
             if let Err(code) = self.backend.open(path, self.animation_view) {
@@ -1330,9 +1348,7 @@ impl App {
             if let Some(index) = adjacent(self.selected, len, forward)
                 && index != self.selected
             {
-                self.reader.zoom = 1.0;
-                self.reader.fit = false;
-                self.reader.quarter_turns = 0;
+                self.reader.reset_page_transform();
                 self.pan = (0, 0);
                 self.load(index);
             }
@@ -1409,10 +1425,13 @@ impl App {
             }
             let previous = self.reader;
             let viewport = self.viewport();
-            self.reader
-                .change_zoom(factor, (viewport.right, viewport.bottom), 1.0);
+            let layout = self.layout_viewport(viewport.right, viewport.bottom);
+            self.reader.change_zoom(factor, layout);
             if self.reader == previous && self.pan == (0, 0) {
                 return;
+            }
+            if self.reader.fit != previous.fit {
+                self.sync_fit();
             }
             self.pan = (0, 0);
             self.glass_pending = true;
@@ -1828,11 +1847,23 @@ impl App {
             true
         }
     }
+    /// Device pixels per layout unit. 100% follows the Windows display scale
+    /// like other apps; a per-monitor-aware HWND reports device pixels.
+    fn layout_scale(&self) -> f64 {
+        // SAFETY: self.hwnd is the live viewer window on its owning thread.
+        f64::from(unsafe { window_dpi(self.hwnd) }) / f64::from(BASE_DPI)
+    }
+
+    /// Device-pixel client size to layout units; floor keeps fit inside it.
+    fn layout_viewport(&self, width: i32, height: i32) -> (i32, i32) {
+        let scale = self.layout_scale();
+        let unit = |value: i32| (f64::from(value.max(1)) / scale).floor().max(1.0) as i32;
+        (unit(width), unit(height))
+    }
+
     fn picture_dimensions(&self, rect: RECT) -> (i32, i32) {
-        // A per-monitor-aware HWND exposes client and GDI coordinates in
-        // device pixels. Dividing by monitor DPI here would shrink the image.
-        self.reader
-            .picture_size((rect.right, rect.bottom - rect.top), 1.0)
+        let layout = self.layout_viewport(rect.right, rect.bottom - rect.top);
+        self.reader.scaled_picture_size(layout, self.layout_scale())
     }
 
     unsafe fn draw_picture(&mut self, dc: HDC, rect: RECT) -> Option<(i32, i32)> {
@@ -2051,7 +2082,7 @@ impl App {
             if self.visible_bars[Bar::Bottom as usize] && self.frame.is_some() {
                 let label = self
                     .reader
-                    .zoom_readout((viewport.right, viewport.bottom), 1.0);
+                    .zoom_readout(self.layout_viewport(viewport.right, viewport.bottom));
                 let saved = SaveDC(dc);
                 if saved != 0 {
                     SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
@@ -2781,6 +2812,11 @@ unsafe fn draw_glass_button(item: &windows_sys::Win32::UI::Controls::DRAWITEMSTR
         let disabled = item.itemState & ODS_DISABLED != 0;
         let pressed = item.itemState & ODS_SELECTED != 0;
         let focused = item.itemState & ODS_FOCUS != 0;
+        let mut label = [0u16; 40];
+        let length =
+            GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32).max(0) as usize;
+        let caption = String::from_utf16_lossy(&label[..length]);
+        let fit_active = item.CtlID as u16 == FIT && caption == "맞춤 해제";
         let mut cursor = POINT::default();
         let hover = GetCursorPos(&mut cursor) != 0
             && ScreenToClient(item.hwndItem, &mut cursor) != 0
@@ -2795,6 +2831,8 @@ unsafe fn draw_glass_button(item: &windows_sys::Win32::UI::Controls::DRAWITEMSTR
             dc,
             if pressed {
                 0x695b47
+            } else if fit_active {
+                0x79573a
             } else if hover && !disabled {
                 0x514332
             } else {
@@ -2818,10 +2856,6 @@ unsafe fn draw_glass_button(item: &windows_sys::Win32::UI::Controls::DRAWITEMSTR
             RestoreDC(dc, saved);
             return;
         }
-        let mut label = [0u16; 40];
-        let length =
-            GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32).max(0) as usize;
-        let caption = String::from_utf16_lossy(&label[..length]);
         let glyph = match item.CtlID as u16 {
             PREVIOUS => "←",
             NEXT => "→",
@@ -2907,7 +2941,7 @@ unsafe fn attach_tooltips(
                 PAGE_GO => w!("페이지 이동"),
                 SMALLER => w!("축소"),
                 LARGER => w!("확대"),
-                FIT => w!("맞춤"),
+                FIT => w!("전체 맞춤 켜기/끄기 · 9"),
                 ROTATE => w!("회전"),
                 FULLSCREEN => w!("전체 화면"),
                 TOP_PIN | BOTTOM_PIN => w!("고정 전환"),
@@ -3479,8 +3513,16 @@ pub fn run(initial: Option<PathBuf>, smoke: Smoke) -> io::Result<()> {
     let state_path = (smoke == Smoke::None)
         .then(window_state::state_path)
         .flatten();
-    let restored = state_path.as_deref().and_then(window_state::load);
-    let (app, sender) = App::new(smoke)?;
+    let restored = state_path
+        .as_deref()
+        .and_then(window_state::load)
+        .unwrap_or(WindowState {
+            width: 1040,
+            height: 820,
+            fit: false,
+        });
+    let (mut app, sender) = App::new(smoke)?;
+    app.reader.fit = restored.fit;
     let state = Box::new(RefCell::new(app));
     let class_name = wide("nCatImage.NativeViewer");
     let title = wide(concat!(
@@ -3534,10 +3576,6 @@ pub fn run(initial: Option<PathBuf>, smoke: Smoke) -> io::Result<()> {
             }
             let _window = Window(hwnd);
             {
-                let size = restored.unwrap_or(WindowSize {
-                    width: 1040,
-                    height: 820,
-                });
                 let mut rect = RECT::default();
                 if let Some(work) = work_area(hwnd).filter(|_| GetWindowRect(hwnd, &mut rect) != 0)
                 {
@@ -3546,8 +3584,8 @@ pub fn run(initial: Option<PathBuf>, smoke: Smoke) -> io::Result<()> {
                         hwnd,
                         rect,
                         work,
-                        dpi_units(size.width, BASE_DPI, dpi).min(work.right - work.left),
-                        dpi_units(size.height, BASE_DPI, dpi).min(work.bottom - work.top),
+                        dpi_units(restored.width, BASE_DPI, dpi).min(work.right - work.left),
+                        dpi_units(restored.height, BASE_DPI, dpi).min(work.bottom - work.top),
                     );
                 }
             }
@@ -3795,10 +3833,16 @@ pub fn run(initial: Option<PathBuf>, smoke: Smoke) -> io::Result<()> {
             CoUninitialize();
         }
         if result.is_ok()
-            && let (Some(path), Some(size)) = (state_path, state.borrow().normal_size)
-            && window_state::save(&path, size).is_err()
+            && let Some(path) = state_path
         {
-            eprintln!("nCatImage: could not save window size");
+            let app = state.borrow();
+            let saved = WindowState {
+                fit: app.reader.fit,
+                ..app.normal_size.unwrap_or(restored)
+            };
+            if window_state::save(&path, saved).is_err() {
+                eprintln!("nCatImage: could not save window state");
+            }
         }
         result
     }

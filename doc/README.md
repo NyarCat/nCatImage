@@ -1,6 +1,6 @@
 # nCatImage 개발 문서 지도
 
-갱신: 2026-11-19 · v0.5.4 · 상태: **Linux M0 일부 실험·M1 개발 프리뷰 / Windows UNTESTED / MVP 미완료**
+갱신: 2026-12-05 · v0.6.4 · 상태: **Linux M0 일부 실험·M1 개발 프리뷰 / Windows UNTESTED / MVP 미완료**
 
 OpenCode 코딩 에이전트를 통한 AI 기반 개발이다. 사용자용 안내는 [README](../README.md), 버전별 전체 작업 내역은 [CHANGELOG](../CHANGELOG.md), 재현 가능한 검증 코드는 [tools 안내](../tools/README.md)를 따른다. AI 생성·수정 내용과 자동 검사 통과를 정식 품질·보안 인증으로 취급하지 않는다.
 
@@ -28,7 +28,7 @@ OpenCode 코딩 에이전트를 통한 AI 기반 개발이다. 사용자용 안�
 | [12 메타데이터 레이어](12-metadata-overlay.md) | Tab 토글·floating layer·추출 형식/상한·wire v5·검증 |
 | [13 서리 유리 UI](13-frosted-reader-ui.md) | 플로팅 바와 메타데이터 배경 흐림, 간결한 컨트롤, GTK4·Win32 구현 |
 | [14 읽기 조작 배치](14-reader-control-layout.md) | 페이지·프레임·확대 조작 분리, 우클릭 열기, 제목 표시줄 |
-| [작업 내역](../CHANGELOG.md) | 0.4.0~0.4.3 반영 사항·릴리스 경계 |
+| [작업 내역](../CHANGELOG.md) | 버전별 반영 사항·릴리스 경계 |
 | [검증 도구](../tools/README.md) | 합성 입력·worker·GUI·네트워크 재현 절차 |
 | [개발 지침](../AGENT.md) | 에이전트 필수 원칙 |
 

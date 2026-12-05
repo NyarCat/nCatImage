@@ -79,14 +79,24 @@ impl Default for ReaderView {
 }
 
 impl ReaderView {
-    pub fn change_zoom(&mut self, factor: f64, viewport: (i32, i32), scale: f64) {
+    /// Reset the page transform without leaving fit mode or losing its manual zoom.
+    pub fn reset_page_transform(&mut self) {
+        if !self.fit {
+            self.zoom = 1.0;
+        }
+        self.quarter_turns = 0;
+    }
+
+    /// A zero factor toggles fit, preserving the previous manual zoom.
+    /// The viewport is in layout units before applying the frontend's display scale.
+    pub fn change_zoom(&mut self, factor: f64, viewport: (i32, i32)) {
         if !factor.is_finite() || factor < 0.0 {
             return;
         }
         if factor == 0.0 {
-            self.fit = true;
+            self.fit = !self.fit;
         } else {
-            let current = self.display_scale(viewport, scale);
+            let current = self.display_scale(viewport);
             self.fit = false;
             self.zoom = (current * factor).clamp(0.05, 16.0);
         }
@@ -96,25 +106,36 @@ impl ReaderView {
         self.quarter_turns = (self.quarter_turns + if backwards { 3 } else { 1 }) % 4;
     }
 
-    fn display_scale(&self, viewport: (i32, i32), scale: f64) -> f64 {
+    fn display_scale(&self, viewport: (i32, i32)) -> f64 {
         if self.fit {
-            (f64::from(viewport.0.max(1)) * scale / f64::from(self.original.0.max(1)))
-                .min(f64::from(viewport.1.max(1)) * scale / f64::from(self.original.1.max(1)))
+            (f64::from(viewport.0.max(1)) / f64::from(self.original.0.max(1)))
+                .min(f64::from(viewport.1.max(1)) / f64::from(self.original.1.max(1)))
                 .min(1.0)
         } else {
             self.zoom
         }
     }
 
-    pub fn picture_size(&self, viewport: (i32, i32), scale: f64) -> (i32, i32) {
-        let ratio = self.display_scale(viewport, scale) / scale;
+    pub fn picture_size(&self, viewport: (i32, i32)) -> (i32, i32) {
+        self.scaled_picture_size(viewport, 1.0)
+    }
+
+    /// Picture size in drawing coordinates, using `scale` drawing units per
+    /// layout unit (Win32: device pixels; GTK: widget coordinates).
+    pub fn scaled_picture_size(&self, viewport: (i32, i32), scale: f64) -> (i32, i32) {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let ratio = self.display_scale(viewport) * scale;
         let size = |pixels: u32| (f64::from(pixels) * ratio).round().max(1.0) as i32;
         (size(self.original.0), size(self.original.1))
     }
 
-    /// Show the requested full image size before viewport clipping or OS scaling.
-    pub fn zoom_readout(&self, viewport: (i32, i32), scale: f64) -> String {
-        let ratio = self.display_scale(viewport, scale);
+    /// Show the requested full image size, in layout units, before viewport clipping.
+    pub fn zoom_readout(&self, viewport: (i32, i32)) -> String {
+        let ratio = self.display_scale(viewport);
         let percent = format!("{:.1}", ratio * 100.0);
         let percent = percent.strip_suffix(".0").unwrap_or(&percent);
         let pixels = |size| (f64::from(size) * ratio).round().max(1.0) as u32;
@@ -189,11 +210,11 @@ mod tests {
     #[test]
     fn view_is_bounded_and_resettable() {
         let mut view = ReaderView::default();
-        view.change_zoom(100.0, (1000, 800), 2.0);
+        view.change_zoom(100.0, (1000, 800));
         assert_eq!(view.zoom, 16.0);
-        view.change_zoom(f64::NAN, (1000, 800), 2.0);
+        view.change_zoom(f64::NAN, (1000, 800));
         assert_eq!(view.zoom, 16.0);
-        view.change_zoom(0.0, (1000, 800), 2.0);
+        view.change_zoom(0.0, (1000, 800));
         assert!(view.fit);
         view.rotate(true);
         assert_eq!(view.quarter_turns, 3);
@@ -207,11 +228,15 @@ mod tests {
             original: (1200, 800),
             ..ReaderView::default()
         };
-        assert_eq!(view.zoom_readout((500, 400), 1.25), "100%\n1200 × 800 px");
-        view.change_zoom(1.25, (500, 400), 1.0);
-        assert_eq!(view.zoom_readout((500, 400), 1.0), "125%\n1500 × 1000 px");
-        view.change_zoom(0.0, (500, 400), 1.0);
-        assert_eq!(view.zoom_readout((500, 400), 1.0), "41.7%\n500 × 333 px");
+        assert_eq!(view.zoom_readout((500, 400)), "100%\n1200 × 800 px");
+        view.change_zoom(1.25, (500, 400));
+        assert_eq!(view.zoom_readout((500, 400)), "125%\n1500 × 1000 px");
+        view.change_zoom(0.0, (500, 400));
+        assert_eq!(view.zoom_readout((500, 400)), "41.7%\n500 × 333 px");
+        view.reset_page_transform();
+        assert!(view.fit);
+        view.change_zoom(0.0, (500, 400));
+        assert_eq!(view.zoom_readout((500, 400)), "125%\n1500 × 1000 px");
     }
 
     #[test]
@@ -227,7 +252,7 @@ mod tests {
             ((1800, 400), (200, 0)),
             ((1400, 900), (0, 0)),
         ] {
-            let size = view.picture_size(viewport, 1.0);
+            let size = view.picture_size(viewport);
             assert_eq!(size, (1400, 900));
             assert_eq!(view.picture_origin(size, viewport, (0, 0)), origin);
         }
@@ -235,11 +260,24 @@ mod tests {
             view.picture_origin((1400, 900), (600, 1200), (-900, -100)),
             (-800, 150)
         );
-        assert_eq!(view.picture_size((500, 400), 2.0), (700, 450));
-        assert_eq!(view.picture_size((500, 400), 1.25), (1120, 720));
-        view.change_zoom(0.0, (700, 450), 1.0);
-        assert_eq!(view.picture_size((700, 450), 1.0), (700, 450));
-        view.change_zoom(1.25, (700, 450), 1.0);
-        assert_eq!(view.picture_size((500, 400), 1.0), (875, 563));
+        view.change_zoom(0.0, (700, 450));
+        assert_eq!(view.picture_size((700, 450)), (700, 450));
+        view.change_zoom(1.25, (700, 450));
+        assert_eq!(view.picture_size((500, 400)), (875, 563));
+    }
+
+    #[test]
+    fn scaled_size_follows_layout_units() {
+        let mut view = ReaderView {
+            original: (1200, 800),
+            ..ReaderView::default()
+        };
+        // Win32 at 120 DPI: 100% matches other apps, i.e. 1.25 device px per image px.
+        assert_eq!(view.scaled_picture_size((800, 600), 1.25), (1500, 1000));
+        assert_eq!(view.scaled_picture_size((800, 600), f64::NAN), (1200, 800));
+        // Fit uses the layout viewport, so the device size stays inside it.
+        view.change_zoom(0.0, (800, 600));
+        assert_eq!(view.scaled_picture_size((800, 600), 1.25), (1000, 667));
+        assert_eq!(view.zoom_readout((800, 600)), "66.7%\n800 × 533 px");
     }
 }
